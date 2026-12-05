@@ -8,9 +8,8 @@
            (with-in-str "+ Tininha\n- Carlinhos\n" (lerCriancas 2))))))
 
 (deftest test-executarOpcao
-  (testing "0 encerra, opcao invalida continua"
-    (is (false? (executarOpcao 0)))
-    (is (true? (executarOpcao 9)))))
+  (testing "opcao invalida avisa o usuario"
+    (is (re-find #"Opcao invalida: 9" (with-out-str (executarOpcao "9"))))))
 
 (deftest test-main-sem-loop
   (testing "para na opcao 0 e nao le o que vem depois"

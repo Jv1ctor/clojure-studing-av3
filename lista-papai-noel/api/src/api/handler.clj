@@ -7,10 +7,9 @@
             [api.regras :as regras]))
 
 (defroutes app-routes
-  (GET "/" [] (response {:status "API Papai Noel no ar"}))
-
   ;; Recebe: {"criancas": [["+", "Tininha"], ["-", "Carlinhos"], ...]}
   ;; Devolve: {"nomes": [...], "comportaram": 7, "naoComportaram": 9}
+  (GET "/" request "Hello World")
   (POST "/lista" request
     (let [criancas (get-in request [:body :criancas])]
       (response (regras/processarLista criancas))))

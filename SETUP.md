@@ -128,61 +128,107 @@ e `:main ^:skip-aot app.core` no `project.clj`. Só é preciso adicionar o clien
   ...
   :dependencies [[org.clojure/clojure "1.12.2"]
                  [clj-http "3.9.1"]       ; <- NOVO: cliente HTTP
-                 [cheshire "5.8.1"]]      ; <- NOVO: necessário para :as :json / :content-type :json
+                 [cheshire "5.8.1"]]      ; <- NOVO: JSON (usado direto no core e também pelo clj-http)
   :main ^:skip-aot app.core
   ...)
 ```
 
 ### 3.2 `app/src/app/core.clj`: menu (`cond`) + `repeatedly read` lazy + consumo da API
 
+Versão simples: sem `do`, `try`, `catch` e `doall`.
+
 ```clojure
 (ns app.core
-  (:require [clj-http.client :as client])
+  (:require [clj-http.client :as client]
+            [cheshire.core :as json])                    ; <- cheshire usado direto
   (:gen-class))
 
 (def apiUrl "http://localhost:3000/lista")
 
-(defn lerCriancas [n]                                    ; take sobre uma sequência infinita de read
-  (doall (map (fn [[c nome]] [(str c) (str nome)])
-              (partition 2 (take (* 2 n) (repeatedly read))))))
+(defn lerCriancas [n]                                    ; mapv é ansioso: lê tudo agora, sem doall
+  (mapv (fn [_] [(str (read)) (str (read))]) (range n)))
 
 (defn consultarApi [input]
-  (:body (client/post apiUrl {:form-params  {:criancas input}
-                              :content-type :json        ; envia como JSON
-                              :as           :json})))    ; já converte a resposta em mapa
+  (let [corpo    (json/generate-string {:criancas input})              ; mapa  -> texto JSON
+        resposta (client/post apiUrl {:body corpo :content-type :json})]
+    (json/parse-string (:body resposta) true)))                         ; texto JSON -> mapa com :keywords
+
+(defn processarLista []
+  (println "Digite N e, em seguida, as N linhas (ex: + Tininha):")
+  (imprimirResultado (consultarApi (lerCriancas (read)))))
 
 ;; ---- Interface: menu com cond ----
 (defn lerOpcao []
   (mostrarMenu)                 ; imprime "1 - Processar lista / 0 - Sair / Opcao: "
-  (read))                       ; lê a opção digitada (sair sempre com 0)
+  (str (read)))                 ; lê a opção como texto: "1", "0", ...
 
-(defn executarOpcao [opcao]     ; true = continua, false = encerra
+(defn executarOpcao [opcao]
   (cond
-    (= opcao 1) (do (processarLista) true)
-    (= opcao 0) (do (println "Ate o proximo natal!") false)
-    :else       (do (println "Opcao invalida:" opcao) true)))
+    (= opcao "1") (processarLista)
+    :else         (println "Opcao invalida:" opcao)))
 
 ;; ---- Sem loop/recur: sequência lazy infinita de opções ----
 (defn -main [& args]
-  (->> (repeatedly lerOpcao)    ; lazy e infinita: só lê a próxima opção quando precisa
-       (map executarOpcao)      ; executa cada opção (também lazy)
-       (take-while true?)       ; corta no primeiro false, ou seja, na opção 0
-       (dorun)))                ; força a sequência a rodar (sem guardar nada na memória)
+  (->> (repeatedly lerOpcao)        ; lazy e infinita: só lê a próxima opção quando precisa
+       (take-while #(not= % "0"))   ; para quando a opção lida for "0"
+       (map executarOpcao)          ; executa cada opção (também lazy)
+       (dorun))                     ; força a sequência a rodar (sem guardar nada na memória)
+  (println "Ate o proximo natal!")) ; o corpo do defn roda em ordem, então não precisa de do
 ```
 
 **Como o "prompt infinito" funciona sem `loop`:**
 - `(repeatedly lerOpcao)` descreve infinitas leituras, mas nada é lido até alguém pedir o próximo item.
-- O `dorun` pede um item por vez → `take-while` pede ao `map` → o `map` pede ao `repeatedly`,
-  que mostra o menu e chama `read` → o `executarOpcao` roda o `cond`.
-- Quando o `cond` devolve `false` (opção `0`), o `take-while` para e nenhuma opção a mais é lida.
+- O `dorun` pede um item por vez → o `map` pede ao `take-while` → o `take-while` pede ao `repeatedly`,
+  que mostra o menu e chama `read` → se não for `"0"`, o `executarOpcao` roda o `cond`.
+- Quando chega o `"0"`, o `take-while` para, nenhuma opção a mais é lida e o `-main` imprime a despedida.
+- A opção precisa ser **texto** (`(str (read))`): o `read` sozinho devolve o número `0`, e
+  `(not= 0 "0")` é sempre `true`, ou seja, o menu nunca pararia.
 - Isso funciona um item por vez porque `repeatedly` **não é chunked**. Uma seq chunked, como `(range 100)` ou um vetor, realizaria 32 itens de uma vez.
 
 Observações:
-- `(repeatedly read)` é **infinita**, e o `take` pega só os `2*N` tokens necessários.
-- `doall` é obrigatório: `take` e `map` são preguiçosos, e sem ele a leitura poderia
-  acontecer depois, já fora do lugar certo.
+- `mapv` (e não `map`) faz a leitura das crianças acontecer **na hora**. Com `map`, que é
+  preguiçoso, seria preciso um `doall` para a leitura não acontecer depois, já fora do lugar certo.
+- O vetor `[(str (read)) (str (read))]` é avaliado da esquerda para a direita: primeiro o
+  `+`/`-`, depois o nome.
 - `read` lê `+` e `Tininha` como **símbolos**; o `(str ...)` transforma em string antes de
   mandar para a API.
+- Sem `try`/`catch`, se a API estiver fora do ar o programa para com `ConnectException`.
+
+### 3.2.1 JSON: cheshire direto × conversão automática do clj-http
+
+Há duas formas de enviar e receber JSON com o clj-http. As duas usam o cheshire. A
+diferença é **quem** chama o cheshire.
+
+**Forma 1, a usada no código: chamar o cheshire direto**
+
+```clojure
+(let [corpo    (json/generate-string {:criancas input})               ; mapa -> "{\"criancas\":[...]}"
+      resposta (client/post apiUrl {:body corpo :content-type :json})]
+  (json/parse-string (:body resposta) true))                          ; "{...}" -> {:nomes [...] ...}
+```
+
+**Forma 2, a alternativa comentada no `core.clj`: o clj-http converte sozinho**
+
+```clojure
+(:body (client/post apiUrl {:form-params  {:criancas input}   ; mapa Clojure
+                            :content-type :json              ; clj-http transforma em JSON
+                            :as           :json}))           ; clj-http lê a resposta como mapa
+```
+
+Na forma 2, o clj-http procura o cheshire no projeto e usa ele por baixo dos panos. Por
+isso o `[cheshire "..."]` precisa estar no `project.clj` mesmo sem nenhum `require` dele:
+sem a dependência, `:as :json` e `:content-type :json` com `:form-params` dão erro.
+
+| O que faz | Forma 1 (cheshire direto) | Forma 2 (clj-http automático) |
+|---|---|---|
+| Mapa → JSON no envio | `:body (json/generate-string {...})` | `:form-params {...}` |
+| Avisar a API que é JSON (cabeçalho) | `:content-type :json` | `:content-type :json` |
+| JSON → mapa na resposta | `(json/parse-string (:body resposta) true)` | `:as :json` e depois `(:body resposta)` |
+| `require` no `ns` | `[cheshire.core :as json]` | não precisa |
+
+O resultado é o mesmo. Na forma 1 a conversão aparece no código; na forma 2 fica escondida
+nas opções do clj-http. O `true` no `parse-string` faz as chaves virarem keywords
+(`:nomes`), o mesmo que o `:as :json` faz.
 
 ### 3.3 Rodar o App (com a API já no ar)
 
@@ -215,7 +261,8 @@ cd lista-papai-noel/app && lein run < entrada.txt
 | `:body` chega como `nil` ou como stream na rota | Faltou `wrap-json-body`, ou ele está fora de ordem no `->`. |
 | Resposta sai como texto `{:nomes ...}` e não como JSON | Faltou `wrap-json-response`. |
 | `Connection refused` no app | A API não está rodando, ou está em outra porta (confira `:port 3000`). |
-| `clj-http: cheshire not found` / `:as :json` não funciona | Adicione `[cheshire "..."]` nas dependências do app. |
+| `clj-http: cheshire not found` / `:as :json` não funciona / `Could not locate cheshire/core` | Adicione `[cheshire "..."]` nas dependências do app (as duas formas da seção 3.2.1 precisam dele). |
+| Menu nunca para ao digitar `0` | A opção foi lida como número. Use `(str (read))` para comparar com `"0"`. |
 | App fica parado esperando | É o prompt: ele está esperando a opção (ou o N, depois do `1`). Digite a entrada ou use `< entrada.txt`. |
 | Menu aparece 32 vezes / lê opções demais | A sequência ficou chunked (ex.: `(map f (range 100))` ou um vetor). Use `repeatedly`. |
 

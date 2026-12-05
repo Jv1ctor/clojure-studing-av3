@@ -40,14 +40,10 @@
 
 ;; Junta tudo num mapa, que a API devolve como JSON.
 (defn processarLista [inputs]
-    (let
-        [
-            [listN countN] (filterAndCountNegatives inputs)
-            [listP countP] (filterAndCountPositives inputs)
-        ]
+  (let
+   [[listN countN] (filterAndCountNegatives inputs)
+    [listP countP] (filterAndCountPositives inputs)]
 
-        {:nomes          (orderingNames inputs)
-         :comportaram    countP
-         :naoComportaram countN}
-    )
-)
+    {:nomes          (orderingNames inputs)
+     :comportaram    countP
+     :naoComportaram countN}))

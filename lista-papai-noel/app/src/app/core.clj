@@ -1,34 +1,43 @@
 (ns app.core
-  (:require [clj-http.client :as client])
+  (:require [clj-http.client :as client]
+            [cheshire.core :as json])
   (:gen-class))
 
 (def apiUrl "http://localhost:3000/lista")
 
-;; Lê os N pares "+ Nome" usando take sobre uma sequência infinita de read.
-;; doall força a leitura agora (take/repeatedly são preguiçosos).
+;; Lê os N pares "+ Nome": cada (read) pega um token ("+" e depois "Tininha").
+;; mapv é ansioso (não preguiçoso), então a leitura acontece agora, sem doall.
 (defn lerCriancas [n]
-    (let
-        [
-            tokens (take (* 2 n) (repeatedly read))
-            input  (partition 2 tokens)
-        ]
-
-        (doall (map (fn [[c nome]] [(str c) (str nome)]) input))
-    )
+    (mapv (fn [_] [(str (read)) (str (read))]) (range n))
 )
 
-;; Envia a lista para a API e devolve o JSON da resposta já como mapa.
+;; Cheshire: mapa -> texto JSON (envio) e texto JSON -> mapa (resposta).
 (defn consultarApi [input]
     (let
         [
-            resposta (client/post apiUrl {:form-params  {:criancas input}
-                                          :content-type :json
-                                          :as           :json})
+            corpo    (json/generate-string {:criancas input})
+            resposta (client/post apiUrl {:body corpo :content-type :json})
         ]
 
-        (:body resposta)
+        (json/parse-string (:body resposta) true)
     )
 )
+
+;; Alternativa: deixar o clj-http converter sozinho (ele usa o cheshire por baixo dos panos).
+;; :form-params + :content-type :json -> mapa vira JSON no envio
+;; :as :json                          -> resposta JSON já vem como mapa com :keywords
+;;
+;; (defn consultarApi [input]
+;;     (let
+;;         [
+;;             resposta (client/post apiUrl {:form-params  {:criancas input}
+;;                                           :content-type :json
+;;                                           :as           :json})
+;;         ]
+;;
+;;         (:body resposta)
+;;     )
+;; )
 
 (defn imprimirResultado [{:keys [nomes comportaram naoComportaram]}]
     (mapv println nomes)
@@ -41,19 +50,7 @@
 ;; Opção 1: lê N e as crianças, consulta a API e imprime.
 (defn processarLista []
     (println "Digite N e, em seguida, as N linhas (ex: + Tininha):")
-    (let
-        [
-            n     (read)
-            input (lerCriancas n)
-        ]
-
-        (try
-            (imprimirResultado (consultarApi input))
-            (catch java.net.ConnectException _
-                (println "Erro: API fora do ar em" apiUrl)
-            )
-        )
-    )
+    (imprimirResultado (consultarApi (lerCriancas (read))))
 )
 
 
@@ -68,27 +65,27 @@
     (flush)
 )
 
-;; Mostra o menu e lê a opção digitada.
+;; Mostra o menu e lê a opção digitada como texto ("1", "0", ...).
 (defn lerOpcao []
     (mostrarMenu)
-    (read)
+    (str (read))
 )
 
-;; cond da interface: devolve true para continuar e false para encerrar.
 (defn executarOpcao [opcao]
     (cond
-        (= opcao 1) (do (processarLista) true)
-        (= opcao 0) (do (println "Ate o proximo natal!") false)
-        :else       (do (println "Opcao invalida:" opcao) true)
+        (= opcao "1") (processarLista)
+        :else         (println "Opcao invalida:" opcao)
     )
 )
 
 
 ;; Sem loop: (repeatedly lerOpcao) é uma sequência lazy e infinita de opções.
-;; Cada opção só é lida quando a anterior termina; take-while para no primeiro false (opção 0).
+;; take-while para quando a opção lida for "0"; cada opção só é lida quando a anterior termina.
+;; O corpo do defn já roda as expressões em ordem: primeiro o menu, depois a despedida.
 (defn -main [& args]
     (->> (repeatedly lerOpcao)
+         (take-while #(not= % "0"))
          (map executarOpcao)
-         (take-while true?)
          (dorun))
+    (println "Ate o proximo natal!")
 )
